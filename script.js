@@ -326,6 +326,53 @@ function buildItemProgress(history) {
   }));
 }
 
+function buildHistorySignature(progressItems) {
+  return progressItems.map((item) => `${item.index}:${item.count}`).join("|");
+}
+
+function getItemWeight(count) {
+  const shortage = Math.max(targetPerItem - count, 0);
+  return (shortage + 1) ** 2;
+}
+
+function getWeightedPicks(count, history) {
+  const baseProgress = buildItemProgress(history);
+  const seed = [
+    getTodaySeed(),
+    getUserKey(),
+    count,
+    buildHistorySignature(baseProgress),
+  ].join("::");
+  const random = createSeededRandom(seed);
+  const pool = baseProgress.map((item) => ({
+    ...item,
+    weight: getItemWeight(item.count),
+  }));
+  const picks = [];
+
+  while (picks.length < count && pool.length > 0) {
+    const totalWeight = pool.reduce((sum, item) => sum + item.weight, 0);
+    let target = random() * totalWeight;
+    let selectedIndex = 0;
+
+    for (let i = 0; i < pool.length; i += 1) {
+      target -= pool[i].weight;
+      if (target <= 0) {
+        selectedIndex = i;
+        break;
+      }
+    }
+
+    const [selected] = pool.splice(selectedIndex, 1);
+    picks.push({
+      index: selected.index,
+      label: selected.label,
+    });
+  }
+
+  return picks;
+}
+
 function renderProgress(history) {
   const progressItems = buildItemProgress(history);
   const totalTarget = items.length * targetPerItem;
@@ -365,12 +412,6 @@ function toggleHistoryDetails() {
   const isHidden = historyWrap.hidden;
   historyWrap.hidden = !isHidden;
   toggleHistoryButton.textContent = isHidden ? "접기" : "펼치기";
-}
-
-function updateHistory(entry) {
-  const history = readHistory().filter((item) => item.date !== entry.date);
-  history.unshift(entry);
-  saveHistory(history.slice(0, 30));
 }
 
 function renderHistory() {
@@ -433,11 +474,8 @@ function displayPicks(count, picks) {
 
 function getTodayPicks(count) {
   const todaySeed = getTodaySeed();
-  const seed = `${todaySeed}::${count}`;
-  const picks = shuffleWithSeed(
-    items.map((label, index) => ({ label, index: index + 1 })),
-    seed
-  ).slice(0, count);
+  const historyWithoutToday = appState.history.filter((item) => item.date !== todaySeed);
+  const picks = getWeightedPicks(count, historyWithoutToday);
 
   return {
     date: todaySeed,
