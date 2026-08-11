@@ -48,7 +48,14 @@
         <div class="progress-header">
           <div>
             <p class="section-label">Progress</p>
-            <h2>항목별 10회 진행 현황</h2>
+            <div class="progress-title-row">
+              <h2>항목별 진행 현황</h2>
+              <label class="progress-target-control" for="targetPerItemInput">
+                <span>목표</span>
+                <input id="targetPerItemInput" type="number" min="1" max="999" value="10" />
+                <span>회</span>
+              </label>
+            </div>
           </div>
           <div class="progress-actions">
             <div class="chip" id="progressMeta"></div>

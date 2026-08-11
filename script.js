@@ -52,7 +52,7 @@ const items = [
 const appConfig = window.APP_CONFIG || {};
 const storageConfig = appConfig.storage || {};
 const defaultCount = 5;
-const targetPerItem = 10;
+const defaultTargetPerItem = 10;
 const storageModeLabel = document.querySelector("#storageMode");
 const userKeyLabel = document.querySelector("#userKeyLabel");
 
@@ -69,11 +69,13 @@ const historyList = document.querySelector("#historyList");
 const progressMeta = document.querySelector("#progressMeta");
 const progressFill = document.querySelector("#progressFill");
 const progressText = document.querySelector("#progressText");
+const targetPerItemInput = document.querySelector("#targetPerItemInput");
 const toggleProgressButton = document.querySelector("#toggleProgress");
 const itemProgressWrap = document.querySelector("#itemProgressWrap");
 const itemProgressList = document.querySelector("#itemProgressList");
 const appState = {
   history: [],
+  adjustments: {},
 };
 
 function getUserKey() {
@@ -93,6 +95,14 @@ function getCountStorageKey() {
 
 function getHistoryStorageKey() {
   return getScopedStorageKey("daily-random-picker-history");
+}
+
+function getAdjustmentsStorageKey() {
+  return getScopedStorageKey("daily-random-picker-adjustments");
+}
+
+function getTargetPerItemStorageKey() {
+  return getScopedStorageKey("daily-random-picker-target-per-item");
 }
 
 function toKoreanDate(date) {
@@ -162,6 +172,33 @@ function readHistory() {
 
 function saveHistory(entries) {
   localStorage.setItem(getHistoryStorageKey(), JSON.stringify(entries));
+}
+
+function readAdjustments() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(getAdjustmentsStorageKey()) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAdjustments(adjustments) {
+  localStorage.setItem(getAdjustmentsStorageKey(), JSON.stringify(adjustments));
+}
+
+function getTargetPerItem() {
+  const parsed = Number(targetPerItemInput.value);
+
+  if (!Number.isFinite(parsed)) {
+    return defaultTargetPerItem;
+  }
+
+  return Math.max(1, Math.min(999, Math.floor(parsed)));
+}
+
+function saveTargetPerItem(value) {
+  localStorage.setItem(getTargetPerItemStorageKey(), String(value));
 }
 
 function getStorageMode() {
@@ -310,7 +347,7 @@ function getValidCount() {
   return Math.max(1, Math.min(items.length, Math.floor(parsed)));
 }
 
-function buildItemProgress(history) {
+function buildBaseItemProgress(history) {
   const counts = new Map(items.map((item) => [item, 0]));
 
   history.forEach((entry) => {
@@ -326,13 +363,36 @@ function buildItemProgress(history) {
   }));
 }
 
+function buildItemProgress(history) {
+  return buildBaseItemProgress(history).map((item) => ({
+    ...item,
+    count: Math.max(0, item.count + (appState.adjustments[item.label] || 0)),
+  }));
+}
+
 function buildHistorySignature(progressItems) {
   return progressItems.map((item) => `${item.index}:${item.count}`).join("|");
 }
 
 function getItemWeight(count) {
-  const shortage = Math.max(targetPerItem - count, 0);
+  const shortage = Math.max(getTargetPerItem() - count, 0);
   return (shortage + 1) ** 2;
+}
+
+function sortPicksByProgress(picks, history) {
+  const progressMap = new Map(
+    buildItemProgress(history).map((item) => [item.label, item.count])
+  );
+
+  return [...picks].sort((a, b) => {
+    const countDiff = (progressMap.get(a.label) || 0) - (progressMap.get(b.label) || 0);
+
+    if (countDiff !== 0) {
+      return countDiff;
+    }
+
+    return a.index - b.index;
+  });
 }
 
 function getWeightedPicks(count, history) {
@@ -370,10 +430,11 @@ function getWeightedPicks(count, history) {
     });
   }
 
-  return picks;
+  return sortPicksByProgress(picks, history);
 }
 
 function renderProgress(history) {
+  const targetPerItem = getTargetPerItem();
   const progressItems = buildItemProgress(history);
   const totalTarget = items.length * targetPerItem;
   const totalCompleted = progressItems.reduce((sum, item) => sum + item.count, 0);
@@ -387,12 +448,25 @@ function renderProgress(history) {
 
   progressItems.forEach((item) => {
     const cappedCount = Math.min(item.count, targetPerItem);
+    const isComplete = item.count >= targetPerItem;
     const card = document.createElement("div");
     card.className = "item-progress-card";
     card.innerHTML = `
       <div class="item-progress-top">
         <div class="item-progress-name">${item.index}. ${item.label}</div>
-        <div class="item-progress-count">${item.count}/${targetPerItem}</div>
+        <div class="item-progress-actions">
+          <div class="item-progress-count">${item.count}/${targetPerItem}</div>
+          <div class="item-progress-controls">
+            <button class="progress-step-button" type="button" data-label="${item.label}" data-delta="-1">-</button>
+            <button
+              class="progress-step-button${isComplete ? " is-complete" : ""}"
+              type="button"
+              data-label="${item.label}"
+              data-delta="1"
+              ${isComplete ? "disabled" : ""}
+            >+</button>
+          </div>
+        </div>
       </div>
       <div class="mini-progress-bar">
         <div class="mini-progress-fill" style="width: ${(cappedCount / targetPerItem) * 100}%"></div>
@@ -513,9 +587,93 @@ function showEmptyResult() {
 
 function clearHistory() {
   appState.history = [];
+  appState.adjustments = {};
   localStorage.removeItem(getHistoryStorageKey());
+  localStorage.removeItem(getAdjustmentsStorageKey());
   renderHistory();
   void clearHistoryInStorage();
+}
+
+function getItemMeta(label) {
+  const index = items.indexOf(label);
+
+  if (index === -1) {
+    return null;
+  }
+
+  return {
+    index: index + 1,
+    label,
+  };
+}
+
+function updateTodayHistory(label, delta) {
+  const itemMeta = getItemMeta(label);
+
+  if (!itemMeta) {
+    return false;
+  }
+
+  const todaySeed = getTodaySeed();
+  const historyWithoutToday = appState.history.filter((entry) => entry.date !== todaySeed);
+  const todayEntry =
+    appState.history.find((entry) => entry.date === todaySeed) || {
+      date: todaySeed,
+      count: 0,
+      picks: [],
+    };
+  const nextPicks = [...todayEntry.picks];
+  let changed = false;
+
+  if (delta > 0) {
+    nextPicks.push(itemMeta);
+    changed = true;
+  } else if (delta < 0) {
+    const removeIndex = nextPicks.findLastIndex((pick) => pick.label === label);
+
+    if (removeIndex !== -1) {
+      nextPicks.splice(removeIndex, 1);
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return false;
+  }
+
+  const nextEntry = {
+    date: todaySeed,
+    count: nextPicks.length,
+    picks: nextPicks,
+  };
+
+  appState.history =
+    nextEntry.count > 0 ? [nextEntry, ...historyWithoutToday].slice(0, 30) : historyWithoutToday;
+  saveHistory(appState.history);
+  void persistEntry(nextEntry);
+  return true;
+}
+
+function adjustItemProgress(label, delta) {
+  const updatedTodayHistory = updateTodayHistory(label, delta);
+
+  if (updatedTodayHistory) {
+    renderHistory();
+    return;
+  }
+
+  const baseItem = buildBaseItemProgress(appState.history).find((item) => item.label === label);
+  const minimumAdjustment = -(baseItem?.count || 0);
+  const nextValue = Math.max(minimumAdjustment, (appState.adjustments[label] || 0) + delta);
+
+  if (nextValue === 0) {
+    delete appState.adjustments[label];
+  } else {
+    appState.adjustments[label] = nextValue;
+  }
+
+  saveAdjustments(appState.adjustments);
+  renderHistory();
 }
 
 function loadStoredCount() {
@@ -526,18 +684,50 @@ function loadStoredCount() {
   }
 }
 
+function loadStoredTargetPerItem() {
+  const stored = Number(localStorage.getItem(getTargetPerItemStorageKey()));
+  const nextValue =
+    Number.isInteger(stored) && stored >= 1 && stored <= 999 ? stored : defaultTargetPerItem;
+
+  targetPerItemInput.value = String(nextValue);
+}
+
 pickCountInput.addEventListener("input", () => {
   pickCountInput.value = String(getValidCount());
+});
+targetPerItemInput.addEventListener("input", () => {
+  const nextValue = getTargetPerItem();
+  targetPerItemInput.value = String(nextValue);
+  saveTargetPerItem(nextValue);
+  renderHistory();
 });
 drawButton.addEventListener("click", renderTodayPicks);
 clearHistoryButton.addEventListener("click", clearHistory);
 toggleProgressButton.addEventListener("click", toggleProgressDetails);
 toggleHistoryButton.addEventListener("click", toggleHistoryDetails);
+itemProgressList.addEventListener("click", (event) => {
+  const button = event.target.closest(".progress-step-button");
+
+  if (!button) {
+    return;
+  }
+
+  const label = button.dataset.label;
+  const delta = Number(button.dataset.delta);
+
+  if (!label || !Number.isInteger(delta)) {
+    return;
+  }
+
+  adjustItemProgress(label, delta);
+});
 
 async function initializeApp() {
   updateStorageModeLabel();
   updateUserKeyLabel();
   loadStoredCount();
+  loadStoredTargetPerItem();
+  appState.adjustments = readAdjustments();
   appState.history = await loadHistoryFromStorage();
   renderHistory();
   showEmptyResult();
